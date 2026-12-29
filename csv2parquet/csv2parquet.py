@@ -87,7 +87,10 @@ def convert(csv_file, output_file, row_group_size, codec, max_rows,
     def add_arrays(cols):
         for colnum, col in enumerate(cols):
             arr = pa.array(col, type=types[colnum][0])
-            arrs[colnum].append(arr)
+            if isinstance(arr, pa.ChunkedArray):
+                arrs[colnum].extend(arr.chunks)
+            else:
+                arrs[colnum].append(arr)
 
     with open(csv_file) as csvfile:
         spamreader = csv.reader(csvfile, delimiter=get_delimiter(csv_file))
@@ -161,12 +164,11 @@ def convert(csv_file, output_file, row_group_size, codec, max_rows,
     if columns and any(columns):
         add_arrays(columns)
 
-    data = [
-        pa.array([item.as_py() for sublist in arr for item in sublist], type=types[idx][0]) if keep[idx] else None
-        for idx, arr in enumerate(arrs)]
-    data = [x for x in data if x is not None]
-    batch = pa.RecordBatch.from_arrays(data, [column_names[x] for x in range(len(arrs)) if keep[x]])
-    table = pa.Table.from_batches([batch])
+    # Keep each batch as a chunk instead of rebuilding a single large array.
+    data = [pa.chunked_array(chunks, type=types[idx][0])
+            for idx, chunks in enumerate(arrs) if keep[idx]]
+    names = [name for idx, name in enumerate(column_names) if keep[idx]]
+    table = pa.Table.from_arrays(data, names=names)
 
     pq.write_table(table,
                    output_file,

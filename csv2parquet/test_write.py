@@ -1,7 +1,44 @@
 from datetime import datetime
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from . import csv2parquet
+
+def test_write_chunked_column(tmp_path, monkeypatch):
+    # Simulate Arrow splitting a large string column without allocating 2 GiB.
+    array = pa.array
+
+    def split_strings(values, **kwargs):
+        result = array(values, **kwargs)
+        if result.type == pa.string() and len(result) > 1:
+            return pa.chunked_array([result.slice(0, 1), result.slice(1)])
+        return result
+
+    monkeypatch.setattr(pa, 'array', split_strings)
+    source = tmp_path / 'rows.csv'
+    source.write_text('name,n\none,1\ntwo,2\nthree,3\n')
+    csv2parquet.main_with_args(csv2parquet.convert, [str(source), '--type', 'n=int32'])
+    table = pq.ParquetFile(str(tmp_path / 'rows.parquet')).read()
+    assert table.column(0).to_pylist() == ['one', 'two', 'three']
+    assert table.column(1).to_pylist() == [1, 2, 3]
+
+
+def test_write_header_only(tmp_path):
+    source = tmp_path / 'empty.csv'
+    source.write_text('name,n\n')
+    csv2parquet.main_with_args(csv2parquet.convert, [str(source), '--type', 'n=int32'])
+    table = pq.ParquetFile(str(tmp_path / 'empty.parquet')).read()
+    assert table.num_rows == 0
+    assert table.schema.types == [pa.string(), pa.int32()]
+
+
+def test_write_multiple_batches(tmp_path):
+    source = tmp_path / 'rows.csv'
+    source.write_text('n\n' + ''.join('{}\n'.format(i) for i in range(10001)))
+    csv2parquet.main_with_args(csv2parquet.convert, [str(source), '--type', 'n=int32'])
+    table = pq.ParquetFile(str(tmp_path / 'rows.parquet')).read()
+    assert table.column(0).to_pylist() == list(range(10001))
+
 
 def test_write_from_csv():
     csv2parquet.main_with_args(csv2parquet.convert, ['csvs/simple.csv'])
